@@ -499,15 +499,6 @@ export default function AISimulationTab({ session, language, storageUsage }) {
   // --- Persistent settings (localStorage) ---
   const SETTINGS_KEY = `cfdqanda_settings_${session?.user?.id || 'anon'}`;
 
-  const saveUserSettings = () => {
-    const settings = {
-      modelChoice, codexModel, claudeModel, modelProvider, modelVersion, solverBackend,
-      pipelineMode, selectedCheckpoints, preRunEndTime, timeoutMinutes,
-    };
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-    toast.success(t.settingsSaved);
-  };
-
   const saveModelSettings = () => {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
     Object.assign(saved, { modelChoice, codexModel, claudeModel, modelProvider, modelVersion, solverBackend });
