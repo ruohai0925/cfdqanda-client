@@ -1,9 +1,26 @@
-import { useState, useEffect, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import { supabase } from './supabaseClient';
 import toast from 'react-hot-toast';
 import AISimulationTab from './AISimulationTab';
+import { classApi, classStrings } from './components/classApi';
 
 const ExpertOrderTab = lazy(() => import('./ExpertOrderTab'));
+// Class view: loaded only for class members / admins, or when a join link is opened.
+const ClassView = lazy(() => import('./ClassView'));
+const JoinClassDialog = lazy(() => import('./components/JoinClassDialog'));
+
+// ?join_class=<code> (the link a teacher shares) opens the join dialog once.
+function joinCodeFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  return params.has('join_class') ? (params.get('join_class') || '') : null;
+}
+
+function dropJoinCodeFromUrl() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has('join_class')) return;
+  url.searchParams.delete('join_class');
+  window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+}
 
 // --- Language dictionary (shared header + tab labels) ---
 const strings = {
@@ -52,9 +69,28 @@ export default function MainLayout({ session, language, setLanguage }) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteEmailInput, setDeleteEmailInput] = useState('');
   const [deletingAccount, setDeletingAccount] = useState(false);
+  // Classes: null until known; users in no class (and not admins) see nothing class-related.
+  const [classInfo, setClassInfo] = useState(null);
+  const [joinCode, setJoinCode] = useState(joinCodeFromUrl);
+  useEffect(() => { dropJoinCodeFromUrl(); }, []);
 
   const t = strings[language];
+  const tc = classStrings[language];
   const API_URL = import.meta.env.VITE_API_SERVER_URL;
+
+  const loadClasses = useCallback(async () => {
+    try {
+      setClassInfo(await classApi(API_URL, session.access_token, '/me'));
+    } catch {
+      setClassInfo(null);  // API without classes, or offline: behave as before
+    }
+  }, [API_URL, session.access_token]);
+
+  useEffect(() => { loadClasses(); }, [loadClasses]);
+
+  const showClassTab = Boolean(classInfo && (classInfo.is_admin || classInfo.classes?.length));
+  const studentClass = classInfo?.classes?.find((c) => c.role === 'student' && !c.archived) || null;
+  const tab = activeTab === 'class' && !showClassTab ? 'ai' : activeTab;  // e.g. after leaving the class
 
   // Fetch user display name from user_profiles; create profile if missing
   useEffect(() => {
@@ -212,14 +248,22 @@ export default function MainLayout({ session, language, setLanguage }) {
       {/* Tab bar */}
       <div className="main-tabs">
         <button
-          className={`main-tab${activeTab === 'ai' ? ' main-tab-active' : ''}`}
+          className={`main-tab${tab === 'ai' ? ' main-tab-active' : ''}`}
           onClick={() => setActiveTab('ai')}
         >
           {t.aiTab}
         </button>
+        {showClassTab && (
+          <button
+            className={`main-tab${tab === 'class' ? ' main-tab-active' : ''}`}
+            onClick={() => setActiveTab('class')}
+          >
+            {tc.tab}
+          </button>
+        )}
         {/* Expert Orders tab hidden (not in use) — restore by uncommenting this button:
         <button
-          className={`main-tab${activeTab === 'expert' ? ' main-tab-active' : ''}`}
+          className={`main-tab${tab === 'expert' ? ' main-tab-active' : ''}`}
           onClick={() => setActiveTab('expert')}
         >
           {t.expertTab}
@@ -228,11 +272,22 @@ export default function MainLayout({ session, language, setLanguage }) {
       </div>
 
       {/* Tab content */}
-      {activeTab === 'ai' ? (
-        <AISimulationTab session={session} language={language} storageUsage={storageUsage} />
+      {tab === 'class' ? (
+        <Suspense fallback={<div style={{ textAlign: 'center', padding: '40px', color: 'var(--text-secondary)' }}>Loading...</div>}>
+          <ClassView classInfo={classInfo} apiUrl={API_URL} token={session.access_token} language={language} onChanged={loadClasses} />
+        </Suspense>
+      ) : tab !== 'expert' ? (
+        <AISimulationTab session={session} language={language} storageUsage={storageUsage} studentClass={studentClass} />
       ) : (
         <Suspense fallback={<div style={{ textAlign: 'center', padding: '40px', color: 'var(--text-secondary)' }}>Loading...</div>}>
           <ExpertOrderTab session={session} language={language} />
+        </Suspense>
+      )}
+
+      {joinCode !== null && (
+        <Suspense fallback={null}>
+          <JoinClassDialog apiUrl={API_URL} accessToken={session.access_token} language={language}
+            initialCode={joinCode} onClose={() => setJoinCode(null)} onJoined={loadClasses} />
         </Suspense>
       )}
 

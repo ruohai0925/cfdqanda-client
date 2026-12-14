@@ -81,7 +81,9 @@ const fileBrowserStrings = {
   }
 };
 
-export default function FileBrowser({ jobId, accessToken, fileTree, storageBasePath, language, onClose, apiUrl, userRating, userComment, stageRatings, pipelineStage, pipelineMode }) {
+// readOnly: no per-file feedback and no rating panel (e.g. a class teacher viewing a student's task).
+// loadBlob: optional (storagePath) => Promise<Blob> for files the viewer does not own.
+export default function FileBrowser({ jobId, accessToken, fileTree, storageBasePath, language, onClose, apiUrl, userRating, userComment, stageRatings, pipelineStage, pipelineMode, readOnly = false, loadBlob }) {
   const [expandedDirs, setExpandedDirs] = useState(new Set(['output'])); // 默认展开output目录
   const [selectedFile, setSelectedFile] = useState(null);
   const [fileContent, setFileContent] = useState(null);
@@ -115,9 +117,18 @@ export default function FileBrowser({ jobId, accessToken, fileTree, storageBaseP
   const t = fileBrowserStrings[language] || fileBrowserStrings.en;
   const [fileTreeData, setFileTreeData] = useState(null);
 
+  const fetchBlob = async (storagePath) => {
+    if (loadBlob) return loadBlob(storagePath);
+    const { data, error } = await supabase.storage
+      .from('simulation_results')
+      .download(storagePath);
+    if (error) throw error;
+    return data;
+  };
+
   // Load previously saved feedback markers from Supabase Storage on mount
   useEffect(() => {
-    if (!fileTree?.files || !storageBasePath) return;
+    if (readOnly || !fileTree?.files || !storageBasePath) return;
 
     const loadSavedFeedbackMarkers = async () => {
       // Collect unique parent directories from file tree
@@ -154,7 +165,7 @@ export default function FileBrowser({ jobId, accessToken, fileTree, storageBaseP
     };
 
     loadSavedFeedbackMarkers();
-  }, [fileTree, storageBasePath]);
+  }, [fileTree, storageBasePath, readOnly]);
 
   // 构建目录树
   useEffect(() => {
@@ -248,11 +259,7 @@ export default function FileBrowser({ jobId, accessToken, fileTree, storageBaseP
     
     try {
       const storagePath = `${storageBasePath}/${filePath}`;
-      const { data, error } = await supabase.storage
-        .from('simulation_results')
-        .download(storagePath);
-      
-      if (error) throw error;
+      const data = await fetchBlob(storagePath);
 
       // Images: show them (an <img> never runs scripts embedded in an SVG).
       const imageType = imageTypeOf(filePath);
@@ -302,12 +309,8 @@ export default function FileBrowser({ jobId, accessToken, fileTree, storageBaseP
   const downloadFile = async (filePath, fileName) => {
     try {
       const storagePath = `${storageBasePath}/${filePath}`;
-      const { data, error } = await supabase.storage
-        .from('simulation_results')
-        .download(storagePath);
-      
-      if (error) throw error;
-      
+      const data = await fetchBlob(storagePath);
+
       const url = URL.createObjectURL(data);
       const a = document.createElement('a');
       a.href = url;
@@ -550,16 +553,18 @@ export default function FileBrowser({ jobId, accessToken, fileTree, storageBaseP
                   {savedFeedbackFiles.has(item.path) && (
                     <span className="file-saved-indicator" title={t.feedbackSaved}>&#x2705;</span>
                   )}
-                  <button
-                    className={`file-feedback-btn${savedFeedbackFiles.has(item.path) ? ' saved' : ''}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openFeedbackModal(item.path, item.name);
-                    }}
-                    title={t.addFeedback}
-                  >
-                    &#x1F4AC;
-                  </button>
+                  {!readOnly && (
+                    <button
+                      className={`file-feedback-btn${savedFeedbackFiles.has(item.path) ? ' saved' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openFeedbackModal(item.path, item.name);
+                      }}
+                      title={t.addFeedback}
+                    >
+                      &#x1F4AC;
+                    </button>
+                  )}
                   <button
                     className="file-download-btn"
                     onClick={(e) => {
@@ -685,7 +690,8 @@ export default function FileBrowser({ jobId, accessToken, fileTree, storageBaseP
           </div>
         </div>
 
-        {/* Overall rating panel — always visible at the bottom */}
+        {/* Overall rating panel — visible at the bottom (not in read-only views) */}
+        {!readOnly && (
         <div className="rating-panel">
           <div className="rating-panel-title">
             {t.caseFeedbackTitle}
@@ -729,6 +735,7 @@ export default function FileBrowser({ jobId, accessToken, fileTree, storageBaseP
             </button>
           </div>
         </div>
+        )}
       </div>
 
       {/* 反馈模态框 */}

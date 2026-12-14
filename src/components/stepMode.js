@@ -73,6 +73,38 @@ export function stepStates(sim) {
   return result;
 }
 
+// Every version of a step that has images, oldest first: [{iteration, images}].
+// Later versions carry their images on their history entry (revise / request /
+// generated); the step itself holds the current version's images.
+export function imageVersions(state, step) {
+  const byIteration = new Map();
+  const history = Array.isArray(state?.history) ? state.history : [];
+  history.forEach((h) => {
+    if (h?.step === step && Number.isFinite(h.iteration) && Array.isArray(h.images) && h.images.length > 0) {
+      byIteration.set(h.iteration, h.images);
+    }
+  });
+  const cur = state?.steps?.[step];
+  if (cur && Array.isArray(cur.images) && cur.images.length > 0) {
+    byIteration.set(Number.isFinite(cur.iteration) ? cur.iteration : 1, cur.images);
+  }
+  return [...byIteration.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([iteration, images]) => ({ iteration, images }));
+}
+
+// Stage a failed step-mode task stopped at (result_data.failed_stage, written by the worker).
+export function failedStageText(sim, t) {
+  const stage = sim?.result_data?.failed_stage;
+  if (!stage) return null;
+  return t.failedStages[stage] || t.stageLabels[stage] || stage;
+}
+
+// Older workers wrote "Pipeline error at stage 'None': ..." for step-mode jobs.
+export function stepErrorText(error) {
+  return String(error || '').replace(/^Pipeline error at stage '[^']*':\s*/, '');
+}
+
 export const stepStrings = {
   zh: {
     modeOption: '分步模式：网格 → 条件 → 求解 → 可视化',
@@ -183,6 +215,25 @@ export const stepStrings = {
     changedFiles: '改动的文件',
     showDiff: '查看改动',
     plotSpec: '画图说明',
+    // earlier versions
+    versions: '版本',
+    latestVersion: '最新',
+    olderVersionNote: '正在看较早的版本。',
+    noImagesThisVersion: '这一版没有图片。',
+    // failure
+    failedAtLabel: '中止环节',
+    failedStages: {
+      starting: '启动任务',
+      step_generating: '生成算例文件',
+      step_meshing: '生成网格',
+      mesh_review: '网格审阅',
+      step_revising: '按意见修改',
+      setup_review: '条件审阅',
+      step_running: '求解',
+      run_failed: '求解失败后的处理',
+      step_visualizing: '出图',
+      viz_review: '结果图审阅',
+    },
   },
   en: {
     modeOption: 'Step-by-step: mesh → conditions → run → visualize',
@@ -286,5 +337,22 @@ export const stepStrings = {
     changedFiles: 'Changed files',
     showDiff: 'Show diff',
     plotSpec: 'Plot spec',
+    versions: 'Version',
+    latestVersion: 'latest',
+    olderVersionNote: 'You are looking at an earlier version.',
+    noImagesThisVersion: 'This version has no images.',
+    failedAtLabel: 'Stopped at',
+    failedStages: {
+      starting: 'starting the task',
+      step_generating: 'generating the case files',
+      step_meshing: 'meshing',
+      mesh_review: 'mesh review',
+      step_revising: 'applying a revision',
+      setup_review: 'conditions review',
+      step_running: 'solving',
+      run_failed: 'handling the failed run',
+      step_visualizing: 'rendering plots',
+      viz_review: 'plot review',
+    },
   },
 };

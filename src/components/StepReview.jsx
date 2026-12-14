@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import toast from 'react-hot-toast';
 import { supabase } from '../supabaseClient';
 import StepProgress from './StepProgress';
-import { STEP_KEYS, REVIEW_STAGE_STEP, COMMENT_MAX, currentStep, stepStrings } from './stepMode';
+import { STEP_KEYS, REVIEW_STAGE_STEP, COMMENT_MAX, currentStep, imageVersions, stepStrings } from './stepMode';
 
 // Review panel for step-by-step controlled mode (v2). Read-only rendering of
 // pipeline_state.steps / history (docs/active/step-mode-contract.md §3) plus the
@@ -16,7 +16,15 @@ const BUCKET = 'simulation_results';
 // as FileBrowser).
 const imageUrlCache = new Map();
 
-function useImageUrl(path) {
+// Default image loader: the signed-in owner reads their own objects. Other
+// viewers (a class teacher) pass a loader that goes through the API.
+async function downloadOwn(path) {
+  const { data, error } = await supabase.storage.from(BUCKET).download(path);
+  if (error || !data) throw error || new Error('empty download');
+  return data;
+}
+
+function useImageUrl(path, loadBlob = downloadOwn) {
   const [state, setState] = useState({ path: null, url: null, error: false });
   useEffect(() => {
     if (!path) return undefined;
@@ -26,23 +34,21 @@ function useImageUrl(path) {
       return undefined;
     }
     let alive = true;
-    supabase.storage.from(BUCKET).download(path).then(({ data, error }) => {
+    loadBlob(path).then((data) => {
       if (!alive) return;
-      if (error || !data) {
-        setState({ path, url: null, error: true });
-      } else {
-        const url = URL.createObjectURL(data);
-        imageUrlCache.set(path, url);
-        setState({ path, url, error: false });
-      }
+      const url = URL.createObjectURL(data);
+      imageUrlCache.set(path, url);
+      setState({ path, url, error: false });
+    }).catch(() => {
+      if (alive) setState({ path, url: null, error: true });
     });
     return () => { alive = false; };
-  }, [path]);
+  }, [path, loadBlob]);
   return state.path === path ? state : { path, url: null, error: false };
 }
 
-function StepImage({ image, t, onOpen }) {
-  const { url, error } = useImageUrl(image.path);
+function StepImage({ image, t, onOpen, loadBlob }) {
+  const { url, error } = useImageUrl(image.path, loadBlob);
   const [broken, setBroken] = useState(false);
   // Server captions are fixed English words ('overview', 'near body', 'Ma (near body)'); translate them.
   const caption = Object.entries(t.captionWords || {}).reduce(
@@ -67,12 +73,44 @@ function StepImage({ image, t, onOpen }) {
   );
 }
 
-function Gallery({ images, t, onOpen }) {
+function Gallery({ images, t, onOpen, loadBlob }) {
   if (!Array.isArray(images) || images.length === 0) return null;
   return (
     <div className="step-gallery">
-      {images.map((img) => <StepImage key={img.path} image={img} t={t} onOpen={onOpen} />)}
+      {images.map((img) => <StepImage key={img.path} image={img} t={t} onOpen={onOpen} loadBlob={loadBlob} />)}
     </div>
+  );
+}
+
+// The current version's images, with a picker for earlier versions (from history).
+function VersionedGallery({ state, step, t, onOpen, loadBlob }) {
+  const versions = imageVersions(state, step);
+  const current = state.steps?.[step]?.iteration;
+  const [picked, setPicked] = useState(null); // null = always the current version
+  const shown = picked ?? current;
+  const version = versions.find((v) => v.iteration === shown);
+  const older = picked !== null && picked !== current;
+  const choices = versions.map((v) => v.iteration);
+  if (Number.isFinite(current) && !choices.includes(current)) choices.push(current);
+  return (
+    <>
+      {versions.length > 0 && choices.length > 1 && (
+        <div className="step-versions" role="group" aria-label={t.versions}>
+          <span className="step-muted">{t.versions}:</span>
+          {choices.map((it) => (
+            <button key={it} type="button"
+              className={`step-version-btn${it === shown ? ' step-version-btn--active' : ''}`}
+              onClick={() => setPicked(it === current ? null : it)}>
+              {t.version.replace('{n}', it)}{it === current ? ` (${t.latestVersion})` : ''}
+            </button>
+          ))}
+          {older && <span className="step-muted">{t.olderVersionNote}</span>}
+        </div>
+      )}
+      {version ? (
+        <Gallery images={version.images} t={t} onOpen={onOpen} loadBlob={loadBlob} />
+      ) : (older && <p className="step-muted">{t.noImagesThisVersion}</p>)}
+    </>
   );
 }
 
@@ -374,14 +412,16 @@ function Lightbox({ image, onClose }) {
   );
 }
 
-export default function StepReview({ sim, language, apiUrl, accessToken, onClose }) {
+// readOnly: no revise/approve/abort (e.g. a class teacher looking at a student's task).
+// loadBlob: optional (storagePath) => Promise<Blob> for images the viewer does not own.
+export default function StepReview({ sim, language, apiUrl, accessToken, onClose, readOnly = false, loadBlob }) {
   const t = stepStrings[language] || stepStrings.en;
   const state = sim.pipeline_state || {};
   const steps = state.steps || {};
   const history = Array.isArray(state.history) ? state.history : [];
   const stage = sim.pipeline_stage;
   const isCheckpoint = sim.status === 'checkpoint';
-  const reviewStep = isCheckpoint ? REVIEW_STAGE_STEP[stage] : null;
+  const reviewStep = isCheckpoint && !readOnly ? REVIEW_STAGE_STEP[stage] : null;
 
   // Tab follows the task to a new stage, but the user may switch freely within one.
   const [tabState, setTabState] = useState({ stage, tab: null });
@@ -472,8 +512,8 @@ export default function StepReview({ sim, language, apiUrl, accessToken, onClose
       return (
         <>
           {ver}
-          {s.error && <ErrorBox title={t.meshError} hint={isCheckpoint ? t.meshErrorHint : null} text={s.error} />}
-          <Gallery images={s.images} t={t} onOpen={setLightbox} />
+          {s.error && <ErrorBox title={t.meshError} hint={reviewStep ? t.meshErrorHint : null} text={s.error} />}
+          <VersionedGallery state={state} step="mesh" t={t} onOpen={setLightbox} loadBlob={loadBlob} />
           <QualityTable quality={s.quality} t={t} />
         </>
       );
@@ -500,7 +540,7 @@ export default function StepReview({ sim, language, apiUrl, accessToken, onClose
               <span><span className="step-muted">{t.lastTime}:</span> <span className="mono">{s.last_time}</span></span>
             )}
           </div>
-          {s.error && <ErrorBox title={t.runFailed} hint={stage === 'run_failed' ? t.runFailedHint : null} text={s.error} />}
+          {s.error && <ErrorBox title={t.runFailed} hint={reviewStep === 'run' ? t.runFailedHint : null} text={s.error} />}
         </>
       );
     }
@@ -509,7 +549,7 @@ export default function StepReview({ sim, language, apiUrl, accessToken, onClose
       <>
         {ver}
         {s.error && <ErrorBox title={t.vizError} text={s.error} />}
-        <Gallery images={s.images} t={t} onOpen={setLightbox} />
+        <VersionedGallery state={state} step="viz" t={t} onOpen={setLightbox} loadBlob={loadBlob} />
       </>
     );
   };

@@ -4,7 +4,8 @@ import toast from 'react-hot-toast';
 import FileBrowser from './components/FileBrowser';
 import StepProgress from './components/StepProgress';
 import StepReview from './components/StepReview';
-import { isStepModeTask, stepStrings } from './components/stepMode';
+import { isStepModeTask, stepStrings, failedStageText, stepErrorText } from './components/stepMode';
+import { classStrings } from './components/classApi';
 import promptExamples from './data/promptExamples';
 import { formatFileSize } from './utils/fileUtils';
 
@@ -428,7 +429,8 @@ const OPENAI_COMPATIBLE_PROVIDERS = {
   'qwen': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
 };
 
-export default function AISimulationTab({ session, language, storageUsage }) {
+// studentClass: the class the user is a student of ({class_id, name}), or null (most users).
+export default function AISimulationTab({ session, language, storageUsage, studentClass = null }) {
   const [loading, setLoading] = useState(true);
   const [simulations, setSimulations] = useState([]);
   const [newPrompt, setNewPrompt] = useState('');
@@ -482,7 +484,21 @@ export default function AISimulationTab({ session, language, storageUsage }) {
 
   const t = strings[language];
   const ts = stepStrings[language];
+  const tc = classStrings[language];
   const API_URL = import.meta.env.VITE_API_SERVER_URL;
+
+  // Class students: tasks go to the class unless submitted as personal.
+  const [personalTask, setPersonalTask] = useState(false);
+  // Ids of this user's tasks that were submitted in a class (badge on the card).
+  // Queried only for class members, so the regular task query stays unchanged.
+  const [classJobIds, setClassJobIds] = useState(() => new Set());
+  useEffect(() => {
+    if (!studentClass) return undefined;
+    let alive = true;
+    supabase.from('simulations').select('id').not('class_id', 'is', null)
+      .then(({ data }) => { if (alive && data) setClassJobIds(new Set(data.map((r) => r.id))); });
+    return () => { alive = false; };
+  }, [studentClass]);
 
   // Controlled stages are plain keys; auto-mode progress from the worker is
   // auto_<stage>, with the repair round appended as auto_repairing:<n>.
@@ -972,6 +988,9 @@ export default function AISimulationTab({ session, language, storageUsage }) {
       // Custom timeout
       if (timeoutMinutes) {
         requestBody.timeout_minutes = parseInt(timeoutMinutes, 10);
+      }
+      if (studentClass && personalTask) {
+        requestBody.personal_task = true;
       }
 
       const response = await fetch(`${API_URL}/api/v1/simulations`, {
@@ -1604,6 +1623,15 @@ export default function AISimulationTab({ session, language, storageUsage }) {
               {t.dailyUsage.replace('{used}', String(dailyUsage.used)).replace('{limit}', String(dailyUsage.limit))}
             </div>
           )}
+          {studentClass && (
+            <div className={`class-submit-note${personalTask ? ' class-submit-note--personal' : ''}`}>
+              <div>{personalTask ? tc.submitPersonal : tc.submitVisible.replace('{name}', studentClass.name || '')}</div>
+              <label className="class-consent-check">
+                <input type="checkbox" checked={personalTask} onChange={(e) => setPersonalTask(e.target.checked)} />
+                <span>{tc.personalCheckbox}</span>
+              </label>
+            </div>
+          )}
           <button className="button-block" type="submit" disabled={loading || (!newPrompt.trim() && !caseFile) || (modelChoice !== 'byok' && dailyUsage && dailyUsage.remaining <= 0)}>
             {loading ? t.submittingButton : t.submitButton}
           </button>
@@ -1684,6 +1712,9 @@ export default function AISimulationTab({ session, language, storageUsage }) {
                         }}>
                           {stageLabel(sim.pipeline_stage)}
                         </span>
+                      )}
+                      {(sim.class_id || classJobIds.has(sim.id)) && (
+                        <span className="class-badge" title={tc.classBadgeTitle}>{tc.classBadge}</span>
                       )}
                       {storageUsage?.per_task?.[String(sim.id)] && (
                         <span className="case-storage-badge">
@@ -1858,7 +1889,13 @@ export default function AISimulationTab({ session, language, storageUsage }) {
                           : sim.result_data.error_category === 'oom' ? t.errorOOM
                           : sim.result_data.error_category === 'disk_exceeded' ? t.errorDiskExceeded
                           : sim.result_data.error_category === 'config_error' ? t.errorConfigError
+                          : isStepModeTask(sim) ? stepErrorText(sim.result_data.error)
                           : sim.result_data.error}
+                        {isStepModeTask(sim) && failedStageText(sim, ts) && (
+                          <div style={{ marginTop: 4 }}>
+                            <strong>{ts.failedAtLabel}:</strong> {failedStageText(sim, ts)}
+                          </div>
+                        )}
                         {/* 失败后案例体检提示(worker case_lint):死因附近的可行动线索 */}
                         {Array.isArray(sim.result_data.lint_hints) && sim.result_data.lint_hints.length > 0 && (
                           <ul style={{ margin: '8px 0 0', paddingLeft: '18px', color: 'var(--text-primary)', fontSize: '0.85rem' }}>
