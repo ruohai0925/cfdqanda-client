@@ -9,27 +9,31 @@ import { STEP_KEYS, REVIEW_STAGE_STEP, COMMENT_MAX, currentStep, stepStrings } f
 // revise / confirm / reject actions (§4).
 
 const BUCKET = 'simulation_results';
-const SIGN_SECONDS = 3600;
-const signedUrlCache = new Map(); // storage path -> { url, at }
+// Storage path -> object URL. Step images never change once written (each
+// iteration has its own path), so one download per path per page load is enough.
+// download() rather than createSignedUrl(): the bucket's RLS lets owners read
+// their objects but signing them fails with "Object not found" (same approach
+// as FileBrowser).
+const imageUrlCache = new Map();
 
-function useSignedUrl(path) {
+function useImageUrl(path) {
   const [state, setState] = useState({ path: null, url: null, error: false });
   useEffect(() => {
     if (!path) return undefined;
-    const cached = signedUrlCache.get(path);
-    // Re-sign well before the 1 h expiry.
-    if (cached && Date.now() - cached.at < (SIGN_SECONDS - 600) * 1000) {
-      setState({ path, url: cached.url, error: false });
+    const cached = imageUrlCache.get(path);
+    if (cached) {
+      setState({ path, url: cached, error: false });
       return undefined;
     }
     let alive = true;
-    supabase.storage.from(BUCKET).createSignedUrl(path, SIGN_SECONDS).then(({ data, error }) => {
+    supabase.storage.from(BUCKET).download(path).then(({ data, error }) => {
       if (!alive) return;
-      if (error || !data?.signedUrl) {
+      if (error || !data) {
         setState({ path, url: null, error: true });
       } else {
-        signedUrlCache.set(path, { url: data.signedUrl, at: Date.now() });
-        setState({ path, url: data.signedUrl, error: false });
+        const url = URL.createObjectURL(data);
+        imageUrlCache.set(path, url);
+        setState({ path, url, error: false });
       }
     });
     return () => { alive = false; };
@@ -38,7 +42,7 @@ function useSignedUrl(path) {
 }
 
 function StepImage({ image, t, onOpen }) {
-  const { url, error } = useSignedUrl(image.path);
+  const { url, error } = useImageUrl(image.path);
   const [broken, setBroken] = useState(false);
   // Server captions are fixed English words ('overview', 'near body', 'Ma (near body)'); translate them.
   const caption = Object.entries(t.captionWords || {}).reduce(
