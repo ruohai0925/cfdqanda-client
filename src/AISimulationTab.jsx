@@ -554,6 +554,12 @@ export default function AISimulationTab({ session, language, storageUsage }) {
   useEffect(() => {
     fetchDailyUsage();
   }, [simulations.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Step mode (v2) is gated server-side (admin/test accounts during rollout);
+  // the daily-usage response says whether this account may use it.
+  const stepModeAllowed = !!dailyUsage?.step_mode;
+  useEffect(() => {
+    if (dailyUsage && !dailyUsage.step_mode && pipelineMode === 'step') setPipelineMode('auto');
+  }, [dailyUsage, pipelineMode]);
 
   // Queue status polling — only active when there are queued tasks
   useEffect(() => {
@@ -950,7 +956,7 @@ export default function AISimulationTab({ session, language, storageUsage }) {
         if (selectedCheckpoints.length > 0) {
           requestBody.checkpoints = selectedCheckpoints;
         }
-      } else if (showPreRunSettings && pipelineMode === 'step') {
+      } else if (showPreRunSettings && pipelineMode === 'step' && stepModeAllowed) {
         // Step-by-step controlled mode (v2): the server picks its own checkpoints.
         requestBody.pipeline_mode = 'controlled';
         requestBody.step_mode = true;
@@ -1317,7 +1323,7 @@ export default function AISimulationTab({ session, language, storageUsage }) {
                 >
                   <option value="auto">{t.pipelineModeAuto}</option>
                   <option value="controlled">{t.pipelineModeControlled}</option>
-                  <option value="step">{ts.modeOption}</option>
+                  {stepModeAllowed && <option value="step">{ts.modeOption}</option>}
                 </select>
                 {pipelineMode === 'step' && (
                   <p style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', margin: '-6px 0 12px', lineHeight: 1.5 }}>
