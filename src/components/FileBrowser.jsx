@@ -3,6 +3,10 @@ import { supabase } from '../supabaseClient';
 import toast from 'react-hot-toast';
 import { formatFileSize } from '../utils/fileUtils';
 
+// Files shown as images in the preview pane instead of being read as text.
+const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', svg: 'image/svg+xml' };
+const imageTypeOf = (path) => IMAGE_TYPES[(path.split('.').pop() || '').toLowerCase()] || null;
+
 // 多语言字符串
 const fileBrowserStrings = {
   zh: {
@@ -81,6 +85,7 @@ export default function FileBrowser({ jobId, accessToken, fileTree, storageBaseP
   const [expandedDirs, setExpandedDirs] = useState(new Set(['output'])); // 默认展开output目录
   const [selectedFile, setSelectedFile] = useState(null);
   const [fileContent, setFileContent] = useState(null);
+  const [imageUrl, setImageUrl] = useState(null); // object URL of a previewed image
   const [loading, setLoading] = useState(false);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [feedbackFile, setFeedbackFile] = useState(null);
@@ -229,11 +234,17 @@ export default function FileBrowser({ jobId, accessToken, fileTree, storageBaseP
     setExpandedDirs(newExpanded);
   };
 
+  // Release the previous image's object URL when it changes or on unmount.
+  useEffect(() => () => {
+    if (imageUrl) URL.revokeObjectURL(imageUrl);
+  }, [imageUrl]);
+
   // 加载文件内容
   const loadFileContent = async (filePath) => {
     setLoading(true);
     setSelectedFile(filePath);
     setFileContent(null);
+    setImageUrl(null);
     
     try {
       const storagePath = `${storageBasePath}/${filePath}`;
@@ -242,6 +253,13 @@ export default function FileBrowser({ jobId, accessToken, fileTree, storageBaseP
         .download(storagePath);
       
       if (error) throw error;
+
+      // Images: show them (an <img> never runs scripts embedded in an SVG).
+      const imageType = imageTypeOf(filePath);
+      if (imageType) {
+        setImageUrl(URL.createObjectURL(new Blob([data], { type: imageType })));
+        return;
+      }
       
       // 默认尝试将所有文件都作为文本文件读取
       try {
@@ -623,6 +641,14 @@ export default function FileBrowser({ jobId, accessToken, fileTree, storageBaseP
               <div className="file-preview-content">
                 <div className="file-preview-header">
                   <strong>{selectedFile}</strong>
+                  {imageUrl && (
+                    <button
+                      className="file-download-btn"
+                      onClick={() => downloadFile(selectedFile, selectedFile.split('/').pop())}
+                    >
+                      {t.download}
+                    </button>
+                  )}
                   {fileContent && (
                     <div style={{ display: 'flex', gap: '8px' }}>
                       <button
@@ -643,7 +669,11 @@ export default function FileBrowser({ jobId, accessToken, fileTree, storageBaseP
                     </div>
                   )}
                 </div>
-                {fileContent ? (
+                {imageUrl ? (
+                  <div className="file-preview-image">
+                    <img src={imageUrl} alt={selectedFile.split('/').pop()} />
+                  </div>
+                ) : fileContent ? (
                   <pre className="file-preview-text">{fileContent}</pre>
                 ) : (
                   <p>{t.noPreview}</p>
