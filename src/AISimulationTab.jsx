@@ -2,6 +2,9 @@ import { useState, useEffect, useRef } from 'react';
 import { supabase } from './supabaseClient';
 import toast from 'react-hot-toast';
 import FileBrowser from './components/FileBrowser';
+import StepProgress from './components/StepProgress';
+import StepReview from './components/StepReview';
+import { isStepModeTask, stepStrings } from './components/stepMode';
 import promptExamples from './data/promptExamples';
 import { formatFileSize } from './utils/fileUtils';
 
@@ -454,12 +457,13 @@ export default function AISimulationTab({ session, language, storageUsage }) {
   // Pre-run settings state
   const [showPreRunSettings, setShowPreRunSettings] = useState(false);
   const [preRunEndTime, setPreRunEndTime] = useState('1');  // '1' = single step (default), '10', '100'
-  const [pipelineMode, setPipelineMode] = useState('auto');  // 'auto' or 'controlled'
+  const [pipelineMode, setPipelineMode] = useState('auto');  // 'auto', 'controlled' (v1) or 'step' (controlled v2)
   const [selectedCheckpoints, setSelectedCheckpoints] = useState(['files_review', 'pre_run_review']);
   const [timeoutMinutes, setTimeoutMinutes] = useState('');  // '' = default (60 min)
 
   // Checkpoint action state (track which jobs are being confirmed/rejected)
   const [checkpointActionJobs, setCheckpointActionJobs] = useState(new Set());
+  const [stepReviewId, setStepReviewId] = useState(null); // task id whose step review panel is open
 
   const [cancellingJobs, setCancellingJobs] = useState(new Set());
 
@@ -477,6 +481,7 @@ export default function AISimulationTab({ session, language, storageUsage }) {
   }, [simulations]);
 
   const t = strings[language];
+  const ts = stepStrings[language];
   const API_URL = import.meta.env.VITE_API_SERVER_URL;
 
   // Controlled stages are plain keys; auto-mode progress from the worker is
@@ -486,7 +491,7 @@ export default function AISimulationTab({ session, language, storageUsage }) {
       const [key, round] = stage.split(':');
       return (t.autoStages[key] || key).replace('{n}', round || '1');
     }
-    return t.pipelineStages[stage] || stage;
+    return t.pipelineStages[stage] || ts.stageLabels[stage] || stage;
   };
 
   // Coupled / phase-change / custom-solver requests regularly need more than
@@ -945,6 +950,10 @@ export default function AISimulationTab({ session, language, storageUsage }) {
         if (selectedCheckpoints.length > 0) {
           requestBody.checkpoints = selectedCheckpoints;
         }
+      } else if (showPreRunSettings && pipelineMode === 'step') {
+        // Step-by-step controlled mode (v2): the server picks its own checkpoints.
+        requestBody.pipeline_mode = 'controlled';
+        requestBody.step_mode = true;
       }
       // Custom mesh file
       if (meshFileInfo) {
@@ -1308,7 +1317,13 @@ export default function AISimulationTab({ session, language, storageUsage }) {
                 >
                   <option value="auto">{t.pipelineModeAuto}</option>
                   <option value="controlled">{t.pipelineModeControlled}</option>
+                  <option value="step">{ts.modeOption}</option>
                 </select>
+                {pipelineMode === 'step' && (
+                  <p style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', margin: '-6px 0 12px', lineHeight: 1.5 }}>
+                    {ts.modeHint}
+                  </p>
+                )}
 
                 {/* Checkpoint selectors (only for controlled mode) */}
                 {pipelineMode === 'controlled' && (
@@ -1743,6 +1758,36 @@ export default function AISimulationTab({ session, language, storageUsage }) {
                       </div>
                     </div>
 
+                    {/* Step-by-step mode (v2): progress strip and review entry point */}
+                    {isStepModeTask(sim) && (
+                      <div className={`step-card${sim.status === 'checkpoint' ? ' step-card--review' : ''}`}>
+                        <StepProgress sim={sim} language={language} />
+                        <div className="step-card-actions">
+                          {sim.status === 'checkpoint' ? (
+                            <button type="button" className="step-review-btn" onClick={() => setStepReviewId(sim.id)}>
+                              {ts.reviewButton}
+                            </button>
+                          ) : (sim.pipeline_state?.steps && Object.keys(sim.pipeline_state.steps).length > 0) && (
+                            <button type="button" className="browse-files-button" onClick={() => setStepReviewId(sim.id)}>
+                              {ts.viewStepsButton}
+                            </button>
+                          )}
+                          {sim.status === 'checkpoint' && sim.result_data?.file_tree && (
+                            <button
+                              type="button"
+                              className="checkpoint-btn checkpoint-btn--browse step-card-browse"
+                              onClick={() => {
+                                setSelectedSimulation(sim);
+                                setShowFileBrowser(true);
+                              }}
+                            >
+                              {t.browseFilesButton}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Warning — a completed run that carries a caveat, e.g. the
                         solver finished but visualization hit the time limit. */}
                     {sim.status === 'completed' && sim.result_data?.warning && (
@@ -1817,8 +1862,8 @@ export default function AISimulationTab({ session, language, storageUsage }) {
                       </div>
                     )}
 
-                    {/* Checkpoint panel — controlled pipeline mode */}
-                    {sim.status === 'checkpoint' && (
+                    {/* Checkpoint panel — controlled pipeline mode (v1; v2 uses StepReview) */}
+                    {sim.status === 'checkpoint' && !isStepModeTask(sim) && (
                       <div style={{
                         marginTop: '12px',
                         padding: '12px',
@@ -1898,6 +1943,22 @@ export default function AISimulationTab({ session, language, storageUsage }) {
           </div>
         </div>
       )}
+
+      {/* Step review panel — step-by-step controlled mode (v2). Reads the task from
+          the live list so realtime updates (stage changes, new images) show up. */}
+      {stepReviewId !== null && (() => {
+        const reviewSim = simulations.find((s) => s.id === stepReviewId);
+        if (!reviewSim || !isStepModeTask(reviewSim)) return null;
+        return (
+          <StepReview
+            sim={reviewSim}
+            language={language}
+            apiUrl={API_URL}
+            accessToken={session.access_token}
+            onClose={() => setStepReviewId(null)}
+          />
+        );
+      })()}
 
       {/* File browser modal (works for completed and checkpoint status) */}
       {showFileBrowser && selectedSimulation && selectedSimulation.result_data?.file_tree && (
