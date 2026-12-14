@@ -127,6 +127,7 @@ export const stepStrings = {
     images: '图片',
     imageLoadFailed: '图片加载失败',
     clickToEnlarge: '点击放大',
+    captionWords: { overview: '全景', 'near body': '物体附近' },
     // setup
     conditions: '边界条件与初始条件',
     field: '场',
@@ -234,6 +235,7 @@ export const stepStrings = {
     images: 'Images',
     imageLoadFailed: 'Image failed to load',
     clickToEnlarge: 'Click to enlarge',
+    captionWords: {},
     conditions: 'Boundary and initial conditions',
     field: 'Field',
     internalField: 'Initial (internalField)',

@@ -40,7 +40,9 @@ function useSignedUrl(path) {
 function StepImage({ image, t, onOpen }) {
   const { url, error } = useSignedUrl(image.path);
   const [broken, setBroken] = useState(false);
-  const caption = image.caption || image.path.split('/').pop();
+  // Server captions are fixed English words ('overview', 'near body', 'Ma (near body)'); translate them.
+  const caption = Object.entries(t.captionWords || {}).reduce(
+    (c, [en, local]) => c.replace(en, local), image.caption || image.path.split('/').pop());
   return (
     <figure className="step-figure">
       {url && !broken ? (
